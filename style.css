@@ -19,6 +19,8 @@
   --shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 1px 3px rgba(16, 24, 40, 0.07);
   --radius: 14px;
   --tabbar-h: 60px;
+  --chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='%235c6670' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --cal: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cg fill='none' stroke='%235c6670' stroke-width='1.6' stroke-linecap='round'%3E%3Crect x='3' y='4.5' width='14' height='12.5' rx='2'/%3E%3Cpath d='M3 8.5h14M7 2.5v4M13 2.5v4'/%3E%3C/g%3E%3C/svg%3E");
   color-scheme: light;
 }
 
@@ -40,6 +42,8 @@
     --so: #e8b84a;
     --so-soft: #33290f;
     --shadow: none;
+    --chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='%239aa4ae' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    --cal: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cg fill='none' stroke='%239aa4ae' stroke-width='1.6' stroke-linecap='round'%3E%3Crect x='3' y='4.5' width='14' height='12.5' rx='2'/%3E%3Cpath d='M3 8.5h14M7 2.5v4M13 2.5v4'/%3E%3C/g%3E%3C/svg%3E");
     color-scheme: dark;
   }
 }
@@ -91,6 +95,8 @@ b { font-weight: 700; }
   margin: 12px 0;
 }
 .card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.card-head > h2 { min-width: 0; }
+.card-head > span { flex: none; white-space: nowrap; }
 
 .btn {
   display: flex;
@@ -195,8 +201,8 @@ b { font-weight: 700; }
 .backrow { margin: 4px 0 10px; font-size: 15px; }
 .backrow a { text-decoration: none; }
 .ttitle { font-size: 21px; }
-.stats3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 14px 0 4px; }
-.stats3 > div { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px; text-align: center; }
+.stats3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 14px 0 4px; }
+.stats3 > div { min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 6px; text-align: center; }
 .stats3 .sv { font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; }
 .stats3 .sl { font-size: 11px; color: var(--muted); }
 .summary { margin-top: 16px; }
@@ -228,7 +234,7 @@ b { font-weight: 700; }
 .qtable { border-collapse: collapse; margin: 10px 0 2px; font-size: 15px; font-variant-numeric: tabular-nums; }
 .qtable th, .qtable td { border: 1px solid var(--line); padding: 6px 10px; text-align: right; white-space: nowrap; }
 .qtable th { background: var(--chip); font-weight: 600; }
-.qtable td:first-child { text-align: left; }
+.qtable td:first-child, .qtable th:first-child { text-align: left; }
 
 .choices { display: flex; flex-direction: column; gap: 10px; margin-top: 16px; }
 .choice {
@@ -296,16 +302,39 @@ summary { cursor: pointer; color: var(--primary); font-size: 15px; padding: 6px 
 .form label { display: block; font-size: 14px; font-weight: 600; margin: 12px 0 0; }
 .form label:first-child { margin-top: 0; }
 .form small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; margin-top: 4px; }
+/* iPhone の Safari は日付欄・選択欄を独自の描画にし、幅100%に余白と枠線が上乗せされて枠からはみ出す。
+   標準の描画をやめて、ほかの入力欄と同じ幅の計算にそろえる。 */
 input[type="date"], input[type="number"], input:not([type]), select, textarea {
-  display: block; width: 100%; margin-top: 6px;
+  display: block; width: 100%; min-width: 0; max-width: 100%; margin-top: 6px;
   min-height: 46px; padding: 10px 12px;
   border: 1px solid var(--line); border-radius: 10px;
-  background: var(--bg); color: var(--text);
-  font: inherit; font-size: 16px;
+  background-color: var(--bg); color: var(--text);
+  font: inherit; font-size: 16px; line-height: 1.5;
+  -webkit-appearance: none; appearance: none;
 }
+input[type="date"] {
+  position: relative; display: flex; align-items: center;
+  padding-right: 44px;
+  background-image: var(--cal); background-repeat: no-repeat;
+  background-position: right 12px center; background-size: 20px;
+}
+input[type="date"]::-webkit-date-and-time-value { text-align: left; margin: 0; }
+/* Chrome の標準のカレンダー印は隠し、欄のどこを押してもカレンダーが開くようにする */
+input[type="date"]::-webkit-calendar-picker-indicator {
+  position: absolute; inset: 0; width: auto; height: auto; margin: 0; padding: 0;
+  opacity: 0; cursor: pointer;
+}
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+select {
+  background-image: var(--chev); background-repeat: no-repeat;
+  background-position: right 12px center; background-size: 16px;
+  padding-right: 40px;
+}
+button { -webkit-appearance: none; appearance: none; }
 textarea { min-height: 90px; resize: vertical; }
-.row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.form .row2 > label { margin-top: 12px; }
+.row2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+.form .row2 > label { margin-top: 12px; min-width: 0; }
 .chks { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .chk { display: inline-flex !important; align-items: center; gap: 6px; margin: 0 !important; font-weight: 500 !important; font-size: 13px !important; padding: 6px 10px; border: 1px solid var(--line); border-radius: 99px; cursor: pointer; }
 .chk input { margin: 0; accent-color: var(--ng); }
@@ -317,8 +346,8 @@ textarea { min-height: 90px; resize: vertical; }
 .prow .ps { font-weight: 700; font-variant-numeric: tabular-nums; }
 
 /* ---------- 電卓・数表 ---------- */
-.tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 4px; background: var(--chip); border-radius: 12px; margin-bottom: 12px; }
-.tabs button { min-height: 40px; border: none; border-radius: 9px; background: transparent; color: var(--muted); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+.tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 4px; background: var(--chip); border-radius: 12px; margin-bottom: 12px; }
+.tabs button { min-width: 0; min-height: 40px; padding: 0 2px; border: none; border-radius: 9px; background: transparent; color: var(--muted); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; white-space: nowrap; }
 .tabs button.on { background: var(--card); color: var(--text); box-shadow: var(--shadow); }
 .calc-display {
   padding: 10px 14px; min-height: 76px; border-radius: 12px; background: var(--chip);
@@ -326,9 +355,9 @@ textarea { min-height: 90px; resize: vertical; }
 }
 .calc-expr { font-size: 17px; color: var(--muted); min-height: 1.5em; }
 .calc-res { font-size: 28px; font-weight: 700; min-height: 1.3em; }
-.calc-keys { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; }
+.calc-keys { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
 .calc-keys button {
-  min-height: 54px; border-radius: 12px; border: 1px solid var(--line);
+  min-width: 0; min-height: 54px; border-radius: 12px; border: 1px solid var(--line);
   background: var(--card); color: var(--text); font: inherit; font-size: 21px; cursor: pointer; touch-action: manipulation;
 }
 .calc-keys button:active { background: var(--chip); }
@@ -356,13 +385,13 @@ textarea { min-height: 90px; resize: vertical; }
   animation: up 0.18s ease-out;
 }
 @keyframes up { from { transform: translateY(24px); } to { transform: none; } }
-.sheet-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px 10px 16px; border-bottom: 1px solid var(--line); }
+.sheet-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
 .sheet-body { overflow: auto; padding: 12px 16px 16px; -webkit-overflow-scrolling: touch; }
 
 /* ---------- 下のタブ ---------- */
 .tabbar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
-  display: grid; grid-template-columns: repeat(5, 1fr);
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
   height: calc(var(--tabbar-h) + env(safe-area-inset-bottom));
   padding-bottom: env(safe-area-inset-bottom);
   background: var(--card); border-top: 1px solid var(--line);

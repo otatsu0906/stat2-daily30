@@ -5,7 +5,7 @@
   "use strict";
 
   const KEY = "stat2-study-v1";
-  const APP_VERSION = "1.0.0";
+  const APP_VERSION = "1.0.1";
   const DAY_START_HOUR = 4; // 深夜4時までは前日扱い（夜遅くの勉強を前日に数える）
   const INTERVAL = [1, 3, 7, 14, 30]; // ○が続いたときの次の復習までの日数
   const MARK = ["①", "②", "③", "④", "⑤"];
@@ -123,10 +123,14 @@
     for (const s of Object.values(state.items)) { n += s.n; ok += s.ok; }
     return n ? ok / n : null;
   }
-  function isWeak(tid, overall = overallRate()) {
-    const st = topicStats(tid);
+  // 机で△・×をつけてから3週間以内なら、その評価（"s" か "x"）を返す
+  function deskFlag(tid) {
     const dk = state.desk[tid];
-    if (dk && dk.r !== "o" && diffDays(dk.date, today()) <= 21) return true;
+    return dk && dk.r !== "o" && diffDays(dk.date, today()) <= 21 ? dk.r : null;
+  }
+  function isWeak(tid, overall = overallRate()) {
+    if (deskFlag(tid)) return true;
+    const st = topicStats(tid);
     return st.n >= 4 && (st.rate < 0.5 || (overall !== null && st.rate < overall - 0.1));
   }
   function recordItem(id, r) {
@@ -428,14 +432,15 @@
 
     const deskCard = wk ? deskSuggestion(d, ph) : `<a class="card linkcard" href="#/desk"><span>机で勉強したら記録する</span><span aria-hidden="true">›</span></a>`;
 
+    // 机で△・×をつけた論点はその記号を、それ以外はスマホでの○の割合を出す
     const weak = TOPICS.filter((t) => state.read[t.id] && isWeak(t.id))
-      .map((t) => ({ t, s: topicStats(t.id) }))
-      .sort((a, b) => (a.s.rate ?? 0.5) - (b.s.rate ?? 0.5))
+      .map((t) => ({ t, s: topicStats(t.id), dk: deskFlag(t.id) }))
+      .sort((a, b) => (a.dk ? 0.4 : a.s.rate ?? 0.5) - (b.dk ? 0.4 : b.s.rate ?? 0.5))
       .slice(0, 3);
     const weakCard = weak.length ? `
       <section class="card">
         <h2>苦手な論点</h2>
-        <ul class="tlist">${weak.map(({ t, s }) => `<li><a class="trow" href="#/topic/${t.id}"><span class="tt">${esc(t.title)}</span><span class="tacc">${s.rate === null ? "机で" + rateMark(state.desk[t.id].r) : "○" + pct(s.rate)}</span><span aria-hidden="true">›</span></a></li>`).join("")}</ul>
+        <ul class="tlist">${weak.map(({ t, s, dk }) => `<li><a class="trow" href="#/topic/${t.id}"><span class="tt">${esc(t.title)}</span><span class="tacc">${dk ? "机で" + rateMark(dk) : "○" + pct(s.rate)}</span><span aria-hidden="true">›</span></a></li>`).join("")}</ul>
       </section>` : "";
 
     const pc = ph === "input" ? pace(d) : null;

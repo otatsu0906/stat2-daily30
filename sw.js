@@ -1,5 +1,5 @@
 // オフライン対応：電波があれば最新版を取りに行き、なければ保存しておいた版を使う
-const CACHE = "stat2-v2";
+const CACHE = "stat2-v3";
 const ASSETS = [
   "index.html",
   "style.css",
@@ -34,12 +34,15 @@ self.addEventListener("fetch", (e) => {
   e.respondWith((async () => {
     const cache = await caches.open(CACHE);
     try {
+      // 電波があるときは毎回サーバーに最新版かを確かめる（変わっていなければ通信はごくわずか）。
       // 電波が弱い車内で待たされないよう、3秒で保存済みの版に切り替える
-      const res = await Promise.race([
-        fetch(req),
+      let res = await Promise.race([
+        fetch(req.url, { cache: "no-cache", credentials: "same-origin" }),
         new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 3000)),
       ]);
-      if (res && res.ok && res.type === "basic") cache.put(key, res.clone());
+      // Safari はリダイレクトを経た応答をページとして受け付けないので、作り直して返す
+      if (res.redirected) res = new Response(await res.blob(), { status: res.status, statusText: res.statusText, headers: res.headers });
+      if (res.ok) cache.put(key, res.clone());
       return res;
     } catch (err) {
       const hit = await cache.match(key);
