@@ -1,11 +1,12 @@
 // オフライン対応：電波があれば最新版を取りに行き、なければ保存しておいた版を使う
-const CACHE = "stat2-v3";
+const CACHE = "stat2-v4";
 const ASSETS = [
   "index.html",
   "style.css",
   "js/stats.js",
   "js/content.js",
   "js/drills.js",
+  "js/photos.js",
   "js/app.js",
   "manifest.webmanifest",
   "icons/icon-192.png",

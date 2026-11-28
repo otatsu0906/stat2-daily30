@@ -5,22 +5,39 @@
   "use strict";
 
   const KEY = "stat2-study-v1";
-  const APP_VERSION = "1.0.1";
+  const APP_VERSION = "1.1.0";
   const DAY_START_HOUR = 4; // 深夜4時までは前日扱い（夜遅くの勉強を前日に数える）
   const INTERVAL = [1, 3, 7, 14, 30]; // ○が続いたときの次の復習までの日数
   const MARK = ["①", "②", "③", "④", "⑤"];
-  const SEC_LABEL = { review: "復習", new: "新しい論点", mix: "演習", retry: "もう一度", focus: "論点練習" };
+  const SEC_LABEL = { review: "復習", new: "新しい論点", mix: "演習", retry: "もう一度", focus: "論点練習", past: "過去問" };
 
   // ---------- データの索引 ----------
   const TOPIC = Object.fromEntries(TOPICS.map((t, i) => [t.id, Object.assign({ order: i }, t)]));
   const CONCEPT = Object.fromEntries(CONCEPTS.map((c) => [c.id, c]));
-  const ITEMS = [
+  const STATIC_ITEMS = [
     ...CONCEPTS.map((c) => ({ id: c.id, topic: c.topic, kind: "concept", name: c.q })),
     ...Drills.templates.map((d) => ({ id: d.id, topic: d.topic, kind: "drill", name: d.name })),
   ];
-  const ITEM = Object.fromEntries(ITEMS.map((i) => [i.id, i]));
-  const itemsOf = (tid) => ITEMS.filter((i) => i.topic === tid);
+  const STATIC = Object.fromEntries(STATIC_ITEMS.map((i) => [i.id, i]));
   const GROUPS = [...new Set(TOPICS.map((t) => t.group))];
+
+  // 写真で取り込んだ過去問は記録の中にあるので、問題の一覧はそのつど組み立てる。
+  // 正解と写真がそろった問題だけを出題する。
+  const pastReady = (q) => !!(q && q.answer >= 1 && Array.isArray(q.images) && q.images.length);
+  const setOf = (id) => state.past.sets.find((s) => s.id === id) || null;
+  function pastItem(q) {
+    const set = setOf(q.setId);
+    return { id: q.id, topic: q.topic || null, kind: "past", name: `${set ? set.label : "過去問"} ${q.no}` };
+  }
+  function allItems() {
+    return STATIC_ITEMS.concat(Object.values(state.past.questions).filter(pastReady).map(pastItem));
+  }
+  function getItem(id) {
+    if (STATIC[id]) return STATIC[id];
+    const q = state.past.questions[id];
+    return pastReady(q) ? pastItem(q) : null;
+  }
+  const itemsOf = (tid) => allItems().filter((i) => i.topic === tid);
 
   // ---------- 日付 ----------
   const pad = (n) => String(n).padStart(2, "0");
@@ -52,8 +69,12 @@
       days: {},     // 日付 → { n, ok, sec, reads, desk, done }
       desk: {},     // 論点ID → { r: "o"|"s"|"x", date }（机での自己評価）
       papers: [],   // 公式問題集の記録 { date, label, score, total, topics }
+      // 写真で取り込んだ過去問。写真そのものは Photos（端末内のデータベース）にある
+      // sets: [{ id, label, qids, created }]
+      // questions: 問題ID → { id, setId, no, answer(1〜5), choices, topic, note, images: [写真のキー] }
+      past: { sets: [], questions: {} },
       session: null, // 今日のメニュー
-      focus: null,   // 論点ごとの練習
+      focus: null,   // 論点ごと・過去問の回ごとの練習
       lastBackup: null,
     };
   }
@@ -79,11 +100,19 @@
     for (const k of ["read", "items", "days", "desk"]) if (!out[k] || typeof out[k] !== "object") out[k] = {};
     if (!validDay(out.startDate)) out.startDate = Object.values(out.read).sort()[0] || null;
     if (!Array.isArray(out.papers)) out.papers = [];
+    if (!out.past || typeof out.past !== "object") out.past = { sets: [], questions: {} };
+    if (!Array.isArray(out.past.sets)) out.past.sets = [];
+    if (!out.past.questions || typeof out.past.questions !== "object") out.past.questions = {};
+    for (const set of out.past.sets) set.qids = (Array.isArray(set.qids) ? set.qids : []).filter((id) => out.past.questions[id]);
     // 削除された問題・論点を参照していたら取り除く
-    for (const id of Object.keys(out.items)) if (!ITEM[id]) delete out.items[id];
+    const known = (id) => !!STATIC[id] || !!out.past.questions[id];
+    for (const id of Object.keys(out.items)) if (!known(id)) delete out.items[id];
     for (const id of Object.keys(out.read)) if (!TOPIC[id]) delete out.read[id];
+    for (const q of Object.values(out.past.questions)) if (q.topic && !TOPIC[q.topic]) q.topic = null;
     for (const ses of [out.session, out.focus]) {
-      if (ses && Array.isArray(ses.queue)) ses.queue = ses.queue.filter((st) => (st.t === "read" ? TOPIC[st.topic] : ITEM[st.id]));
+      if (ses && Array.isArray(ses.queue)) {
+        ses.queue = ses.queue.filter((st) => (st.t === "read" ? TOPIC[st.topic] : STATIC[st.id] || pastReady(out.past.questions[st.id])));
+      }
     }
     if (out.session && !Array.isArray(out.session.queue)) out.session = null;
     if (out.focus && !Array.isArray(out.focus.queue)) out.focus = null;
@@ -96,7 +125,7 @@
   let state = load();
 
   // 画面だけの一時状態（保存しない）
-  const ui = { lastView: null, quick: false, toolTab: "calc", sheet: null, calc: { expr: "", result: null, ans: 0, error: false } };
+  const ui = { lastView: null, quick: false, toolTab: "calc", sheet: null, zoom: 150, prepared: null, calc: { expr: "", result: null, ans: 0, error: false } };
 
   // ---------- 記録と集計 ----------
   function dayRec(d = today()) {
@@ -199,7 +228,7 @@
       if (s.lastR === "x") w += 1.5; else if (s.lastR === "s") w += 0.8;
       w += Math.min(diffDays(s.last, d) / 7, 2);
     }
-    if (isWeak(it.topic, overall)) w += 2;
+    if (it.topic && isWeak(it.topic, overall)) w += 2;
     return w;
   }
   function sampleWeighted(pool, k, wf) {
@@ -226,15 +255,20 @@
   }
 
   // 1つあたりの時間の目安（秒）。計算ドリルは問題ごとに drills.js で決めている
-  const COST = { read: 180, concept: 60 };
-  const costOf = (it) => (it.kind === "drill" ? Drills.byId[it.id].sec : COST.concept);
+  const COST = { read: 180, concept: 60, past: 150 };
+  const costOf = (it) => (it.kind === "drill" ? Drills.byId[it.id].sec : it.kind === "past" ? COST.past : COST.concept);
 
   // メニューは「1日に使える時間」に収まるように組む。
   // ×の問題を最後にもう一度出す分として2割残す。週末は机が主役なのでスマホは半分。
   const REVIEW_SHARE = { input: 0.6, practice: 0.75, final: 0.85, after: 0.75 };
+  // 演習のうち、まだ解いていない過去問に使う時間の上限（全論点を読んだあとは過去問が中心）
+  const PAST_SHARE = { input: 0.3, practice: 0.6, final: 0.6, after: 0.5 };
+  // 演習に出してよい問題：論点を読んだもの。論点をつけていない過去問は、全論点を読んだあと
+  const mixable = (it, avail, ph) => (it.topic ? avail.has(it.topic) : it.kind === "past" && ph !== "input");
   function buildQueue(d) {
     const ph = phase(d);
     const read = readSet();
+    const all = allItems();
     const budget = state.settings.dailyMinutes * 60 * 0.8 * (isWeekend(d) ? 0.5 : 1);
     let spent = 0;
     const used = new Set();
@@ -259,7 +293,8 @@
 
     // 2. 復習：期日が来た問題を古い順に。残り時間のうち、インプット期は6割、
     //    全論点を読んだあとは75%、直前期は85%まで。最低3問
-    const due = ITEMS.filter((it) => read.has(it.topic) && state.items[it.id] && state.items[it.id].due <= d)
+    //    過去問は一度解いたものなので、論点を読んでいなくても復習に出す
+    const due = all.filter((it) => (it.kind === "past" || read.has(it.topic)) && state.items[it.id] && state.items[it.id].due <= d)
       .sort((a, b) => {
         const A = state.items[a.id], B = state.items[b.id];
         return A.due < B.due ? -1 : A.due > B.due ? 1 : A.box - B.box;
@@ -274,15 +309,33 @@
       reviewSteps.push(take(it, "review"));
     }
 
-    // 3. 演習：残りの時間を埋める。概念問題はまだ解いていないものだけ（解いたものは復習で出る）。
+    // 3. 演習：残りの時間を埋める。概念問題と過去問はまだ解いていないものだけ（解いたものは復習で出る）。
     //    計算ドリルは毎回数値が変わるので何度でも出す（同じ日に同じ種類は2回まで）。
     const avail = new Set([...read, ...fresh.map((t) => t.id)]);
-    const pool = ITEMS.filter((it) => avail.has(it.topic) && !used.has(it.id) && (it.kind === "drill" || !state.items[it.id]));
-    const mixSteps = [];
-    for (const it of sampleWeighted(pool, pool.length, (x) => weight(x, d) * (x.kind === "drill" ? 1.3 : 1))) {
-      if (spent + costOf(it) <= budget) mixSteps.push(take(it, "mix"));
+    const pool = all.filter((it) => mixable(it, avail, ph) && !used.has(it.id) && (it.kind === "drill" || !state.items[it.id]));
+    // まだ解いていない過去問は、演習の時間のうち PAST_SHARE の分を先に確保する
+    const pastCap = Math.max(0, budget - spent) * PAST_SHARE[ph];
+    let pastSpent = 0;
+    const overall = overallRate();
+    const ordered = sampleWeighted(pool, pool.length, (x) => weight(x, d, overall) * (x.kind === "drill" ? 1.3 : 1));
+    const pastSteps = [];
+    for (const it of ordered.filter((x) => x.kind === "past")) {
+      const c = costOf(it);
+      if (spent + c > budget || pastSpent + c > pastCap) continue;
+      pastSpent += c;
+      pastSteps.push(take(it, "mix"));
     }
-    const drills = ITEMS.filter((it) => avail.has(it.topic) && it.kind === "drill");
+    const otherSteps = [];
+    for (const it of ordered.filter((x) => x.kind !== "past")) {
+      if (spent + costOf(it) <= budget) otherSteps.push(take(it, "mix"));
+    }
+    // 過去問とほかの問題を交互に並べる
+    const mixSteps = [];
+    for (let i = 0; i < Math.max(pastSteps.length, otherSteps.length); i++) {
+      if (otherSteps[i]) mixSteps.push(otherSteps[i]);
+      if (pastSteps[i]) mixSteps.push(pastSteps[i]);
+    }
+    const drills = all.filter((it) => avail.has(it.topic) && it.kind === "drill");
     for (let guard = 0; guard < 60; guard++) {
       const cand = drills.filter((it) => (count[it.id] || 0) < 2 && spent + costOf(it) <= budget);
       if (!cand.length) break;
@@ -308,8 +361,9 @@
     const ses = getSession();
     const d = today();
     const read = readSet();
+    const ph = phase(d);
     const recent = new Set(ses.queue.slice(-4).map((s) => s.id));
-    const pool = ITEMS.filter((it) => read.has(it.topic) && !recent.has(it.id) && (it.kind === "drill" || !state.items[it.id] || state.items[it.id].due <= addDays(d, 2)));
+    const pool = allItems().filter((it) => mixable(it, read, ph) && !recent.has(it.id) && (it.kind === "drill" || !state.items[it.id] || state.items[it.id].due <= addDays(d, 2)));
     sampleWeighted(pool, n, (it) => weight(it, d)).forEach((it) => ses.queue.push({ t: "item", id: it.id, sec: "mix" }));
     save();
   }
@@ -317,13 +371,38 @@
     const its = itemsOf(tid);
     const concepts = Drills.shuffle(its.filter((i) => i.kind === "concept"));
     const drills = its.filter((i) => i.kind === "drill");
-    const list = concepts.slice();
-    for (let k = 0; list.length < 6 && drills.length; k++) list.push(drills[k % drills.length]);
+    // この論点の過去問は、まだ解いていないものと○でなかったものを2問まで
+    const past = Drills.shuffle(its.filter((i) => i.kind === "past" && (!state.items[i.id] || state.items[i.id].lastR !== "o"))).slice(0, 2);
+    const list = concepts.concat(past);
+    for (let k = 0; list.length < 6 + past.length && drills.length; k++) list.push(drills[k % drills.length]);
     const q = [];
     if (!state.read[tid]) q.push({ t: "read", topic: tid, sec: "focus" });
     Drills.shuffle(list).forEach((it) => q.push({ t: "item", id: it.id, sec: "focus" }));
-    state.focus = { topic: tid, queue: spread(q), idx: 0, cur: null, pending: null, res: { o: 0, s: 0, x: 0 } };
+    state.focus = { kind: "topic", topic: tid, queue: spread(q), idx: 0, cur: null, pending: null, res: { o: 0, s: 0, x: 0 } };
     save();
+  }
+  // 過去問の回を解く。mode: "all"（順番に全部）/ "wrong"（間違えた問題だけ）/ "one"（1問だけ）
+  function startSetRun(setId, mode, qid) {
+    const set = setOf(setId);
+    if (!set) return 0;
+    let ids = set.qids.filter((id) => pastReady(state.past.questions[id]));
+    if (mode === "wrong") ids = ids.filter((id) => state.items[id] && state.items[id].lastR !== "o");
+    if (mode === "one") ids = ids.filter((id) => id === qid);
+    if (!ids.length) return 0;
+    state.focus = {
+      kind: "set", setId, mode, qid: qid || null,
+      queue: ids.map((id) => ({ t: "item", id, sec: "past" })),
+      idx: 0, cur: null, pending: null, res: { o: 0, s: 0, x: 0 }, score: { n: 0, ok: 0 }, recorded: false,
+    };
+    save();
+    return ids.length;
+  }
+  // 中断・完了したときに戻る画面
+  function focusBack() {
+    const f = state.focus;
+    if (!f) return "home";
+    if (f.kind === "set") return f.mode === "one" && f.qid ? "pq/" + f.qid : "set/" + f.setId;
+    return "topic/" + f.topic;
   }
   const activeSession = () => (route()[0] === "focus" ? state.focus : state.session);
 
@@ -334,12 +413,17 @@
       if (!ses.pending && Date.now() - ses.cur.t0 > 30 * 60e3) ses.cur.t0 = Date.now();
       return ses.cur.q;
     }
-    const it = ITEM[step.id];
+    const it = getItem(step.id);
     let q;
     if (it.kind === "concept") {
       const c = CONCEPT[it.id];
       const order = Drills.shuffle(c.choices.map((_, i) => i));
       q = { q: c.q, choices: order.map((i) => c.choices[i]), answer: order.indexOf(c.a), why: order.map(() => null), exp: c.exp };
+    } else if (it.kind === "past") {
+      // 過去問は写真を見て①〜⑤で答える（選択肢の順番は本と同じ）
+      const pq = state.past.questions[it.id];
+      const n = pq.choices === 4 ? 4 : 5;
+      q = { past: true, choices: MARK.slice(0, n), answer: pq.answer - 1, why: MARK.slice(0, n).map(() => null), exp: "" };
     } else {
       q = Drills.byId[it.id].gen();
     }
@@ -470,13 +554,19 @@
     const doneToday = state.days[d] && state.days[d].desk;
     let body;
     if (ph === "input") {
+      // 来週出る予定の論点（予習用）
+      const readN = TOPICS.length - unreadTopics().length;
+      const nextN = Math.max(1, Math.min(4, plannedRead(addDays(d, 7)) - readN));
+      const upcoming = unreadTopics().slice(0, nextN);
       body = recent.length
-        ? `<p>BellCurve で、今週読んだ論点の例題を解きましょう。</p><ul class="bullets">${recent.map((t) => `<li>${esc(t.title)}</li>`).join("")}</ul>`
+        ? `<p>BellCurve で、今週読んだ論点の例題を解きましょう。</p><ul class="bullets">${recent.map((t) => `<li>${esc(t.title)}</li>`).join("")}</ul>
+           ${upcoming.length ? `<p class="small muted">余裕があれば、来週の論点もざっと眺めておくと平日が楽になります：${upcoming.map((t) => esc(t.title)).join("、")}</p>` : ""}`
         : `<p>BellCurve の、次に読む論点（<b>${esc((unreadTopics()[0] || TOPICS[0]).title)}</b>）のあたりを読んで例題を解きましょう。</p>`;
     } else if (ph === "final") {
       body = `<p>残しておいた公式問題集の1回分を、本番と同じ90分で解きましょう。終わったら点数と間違えた論点を記録します。</p>`;
     } else {
-      body = `<p>公式問題集を半分（前半か後半）解きましょう。終わったら点数と、間違えた問題の論点を記録します。間違えた論点はスマホの演習で多めに出ます。</p>`;
+      body = `<p>公式問題集を半分（前半か後半）解きましょう。終わったら点数と、間違えた問題の論点を記録します。間違えた論点はスマホの演習で多めに出ます。</p>
+        <p class="small muted">問題を写真で取り込めば、平日の電車でも解けます（机 →「過去問を写真で取り込む」）。</p>`;
     }
     return `
       <section class="card desk-card">
@@ -490,6 +580,12 @@
   function viewRun(kind) {
     const ses = kind === "focus" ? state.focus : getSession();
     if (!ses) { setTimeout(() => go("home")); return ""; }
+    // 取り込んだ過去問を消したり正解を外したりした問題は、飛ばす
+    while (ses.idx < ses.queue.length && ses.queue[ses.idx].t === "item" && !getItem(ses.queue[ses.idx].id)) {
+      ses.queue.splice(ses.idx, 1);
+      ses.cur = null;
+      ses.pending = null;
+    }
     if (ses.idx >= ses.queue.length) return viewDone(kind, ses);
     const step = ses.queue[ses.idx];
     const total = ses.queue.length;
@@ -516,9 +612,49 @@
       </article>`;
   }
 
+  const rateButtons = (p) => `
+        <div class="actions">
+          ${p.correct
+            ? `<button class="btn primary big" data-act="rate" data-r="o">自信あり ○</button><button class="btn" data-act="rate" data-r="s">まぐれ・あやしい △</button>`
+            : `<button class="btn primary big" data-act="rate" data-r="x">次へ（あとでもう一度出ます）</button>`}
+        </div>`;
+
+  // 過去問：写真を見て①〜⑤で答える
+  function viewPastQuestion(ses, step, it, q) {
+    const pq = state.past.questions[it.id];
+    const set = setOf(pq.setId);
+    const p = ses.pending;
+    const imgs = pq.images.map((k) => `<img class="pimg" data-img="${esc(k)}" data-act="zoom" alt="${esc(it.name)} の写真（押すと拡大）">`).join("");
+    const btns = q.choices.map((c, i) => {
+      let cls = "";
+      if (p) cls = i === q.answer ? "correct" : i === p.choice ? "wrong" : "dim";
+      return `<button class="pchoice ${cls}" data-act="choose" data-i="${i}" ${p ? "disabled" : ""} aria-label="${i + 1}番">${c}</button>`;
+    }).join("");
+    let fb = "";
+    if (p) {
+      fb = `
+        <div class="feedback ${p.correct ? "ok" : "ng"}" id="fb">
+          <div class="fb-title"><strong>${p.correct ? "正解" : `不正解　正解は ${MARK[q.answer]}`}</strong><span class="muted small">${mmss(p.sec)}（本番は1問2分半が目安）</span></div>
+          <p class="muted small">解説は公式問題集の解説ページで確かめましょう。気づいたことはメモしておくと、次に出たときに見られます。</p>
+          <label class="notelabel">自分用メモ<textarea data-change="pastNote" data-q="${esc(pq.id)}" rows="3" placeholder="例：分散ではなく標準偏差で割る">${esc(pq.note || "")}</textarea></label>
+          ${it.topic ? `<button class="linkbtn" data-act="peek" data-topic="${it.topic}">「${esc(TOPIC[it.topic].title)}」の要点を見る</button>` : ""}
+        </div>
+        ${rateButtons(p)}`;
+    }
+    return `
+      <div class="qwrap">
+        <div class="chips"><span class="chip accent">${SEC_LABEL[step.sec] || "過去問"}</span><span class="chip">${esc(set ? set.label : "過去問")} ${esc(pq.no)}</span>${it.topic ? `<span class="chip">${esc(TOPIC[it.topic].title)}</span>` : ""}</div>
+        <div class="pimgs">${imgs}</div>
+        <p class="muted small">写真を押すと拡大します。</p>
+        <div class="pchoices">${btns}</div>
+        ${fb}
+      </div>`;
+  }
+
   function viewQuestion(ses, step) {
-    const it = ITEM[step.id];
+    const it = getItem(step.id);
     const q = instance(ses);
+    if (it.kind === "past") return viewPastQuestion(ses, step, it, q);
     const p = ses.pending;
     const choices = q.choices.map((c, i) => {
       let cls = "";
@@ -536,11 +672,7 @@
           <div class="exp"><div class="exp-h">解き方</div>${q.exp}</div>
           <button class="linkbtn" data-act="peek" data-topic="${it.topic}">「${esc(TOPIC[it.topic].title)}」の要点を見る</button>
         </div>
-        <div class="actions">
-          ${p.correct
-            ? `<button class="btn primary big" data-act="rate" data-r="o">自信あり ○</button><button class="btn" data-act="rate" data-r="s">まぐれ・あやしい △</button>`
-            : `<button class="btn primary big" data-act="rate" data-r="x">次へ（あとでもう一度出ます）</button>`}
-        </div>`;
+        ${rateButtons(p)}`;
     }
     return `
       <div class="qwrap">
@@ -556,7 +688,21 @@
     const n = r.o + r.s + r.x;
     const d = today();
     const read = readSet();
-    const tomorrow = ITEMS.filter((it) => read.has(it.topic) && state.items[it.id] && state.items[it.id].due <= addDays(d, 1)).length;
+    const tomorrow = allItems().filter((it) => (it.kind === "past" || read.has(it.topic)) && state.items[it.id] && state.items[it.id].due <= addDays(d, 1)).length;
+    if (kind === "focus" && ses.kind === "set") {
+      const set = setOf(ses.setId);
+      const sc = ses.score || { n: 0, ok: 0 };
+      const wrong = set ? set.qids.filter((id) => pastReady(state.past.questions[id]) && state.items[id] && state.items[id].lastR !== "o").length : 0;
+      return `
+        <div class="done">
+          <div class="done-mark" aria-hidden="true">✓</div>
+          <h2>${set ? `「${esc(set.label)}」` : "過去問"}${ses.mode === "one" ? "の問題" : ""}が終わりました</h2>
+          <p class="big-stat">${sc.n}問中 ${sc.ok}問正解${sc.n ? `（${pct(sc.ok / sc.n)}）` : ""}</p>
+          ${ses.recorded ? `<p class="muted small">点数を「机 → 公式問題集の記録」に残しました。</p>` : ""}
+          ${wrong && ses.mode !== "one" ? `<button class="btn primary big" data-act="setRun" data-setid="${esc(ses.setId)}" data-mode="wrong">間違えた問題だけもう一度（${wrong}問）</button>` : ""}
+          <a class="btn ${wrong && ses.mode !== "one" ? "" : "primary"}" href="#/${focusBack()}">戻る</a>
+        </div>`;
+    }
     if (kind === "focus") {
       const t = TOPIC[ses.topic];
       return `
@@ -610,7 +756,7 @@
     const dk = state.desk[tid];
     const list = itemsOf(tid).map((it) => {
       const st = state.items[it.id];
-      const name = it.kind === "concept" ? it.name : `計算：${it.name}`;
+      const name = it.kind === "concept" ? it.name : it.kind === "past" ? `過去問：${it.name}` : `計算：${it.name}`;
       const meta = st ? `${rateMark(st.lastR)} <span class="muted small">${st.n}回・次 ${jpDate(st.due)}</span>` : `<span class="muted small">未出題</span>`;
       return `<li class="irow"><span class="iname">${esc(name)}</span><span class="imeta">${meta}</span></li>`;
     }).join("");
@@ -670,7 +816,235 @@
       </section>`;
     return `
       <header class="top simple"><div><h1>机での勉強</h1><div class="sub">週末に30〜60分。紙の教材で解いた結果をここに残します。</div></div></header>
-      ${ph === "input" ? bellCard + paperForm : paperForm + bellCard}`;
+      ${ph === "input" ? bellCard + pastCardHTML() + paperForm : pastCardHTML() + paperForm + bellCard}`;
+  }
+
+  // ---------- 過去問（写真で取り込み） ----------
+  const newId = (prefix) => `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+  function setStats(set) {
+    let ready = 0, missing = 0, tried = 0, wrong = 0, n = 0, ok = 0;
+    for (const id of set.qids) {
+      const q = state.past.questions[id];
+      if (!q) continue;
+      const isReady = pastReady(q);
+      if (isReady) ready++;
+      if (!(q.answer >= 1)) missing++;
+      const s = state.items[id];
+      if (s) {
+        tried++; n += s.n; ok += s.ok;
+        if (isReady && s.lastR !== "o") wrong++;
+      }
+    }
+    return { total: set.qids.length, ready, missing, tried, wrong, rate: n ? ok / n : null };
+  }
+  function topicOptions(cur) {
+    return `<option value="">論点：未設定</option>` + GROUPS.map((g) => `<optgroup label="${esc(g)}">${TOPICS.filter((t) => t.group === g)
+      .map((t) => `<option value="${t.id}" ${cur === t.id ? "selected" : ""}>${esc(t.title)}</option>`).join("")}</optgroup>`).join("");
+  }
+  const answerSeg = (q) => `<span class="seg aseg" role="group" aria-label="${esc(q.no)}の正解">${MARK.slice(0, q.choices === 4 ? 4 : 5)
+    .map((m, i) => `<button class="${q.answer === i + 1 ? "on o" : ""}" data-act="setAnswer" data-q="${esc(q.id)}" data-k="${i + 1}" aria-pressed="${q.answer === i + 1}" aria-label="正解は${i + 1}番">${m}</button>`).join("")}</span>`;
+
+  function pastCardHTML() {
+    const rows = state.past.sets.map((set) => {
+      const st = setStats(set);
+      const meta = [`${st.total}問`];
+      if (st.missing) meta.push(`正解未入力${st.missing}`);
+      if (st.rate !== null) meta.push(`○${pct(st.rate)}`);
+      return `<li><a class="trow" href="#/set/${set.id}"><span class="tt">${esc(set.label)}</span><span class="tacc">${meta.join("・")}</span><span aria-hidden="true">›</span></a></li>`;
+    }).join("");
+    return `
+      <section class="card" id="past">
+        <h2>過去問を写真で取り込む</h2>
+        <p class="muted small">公式問題集の問題を1問ずつ写真に撮って取り込むと、電車でスマホで解けます。間違えた問題は自動で復習に回ります。写真はこの端末の中だけに保存され、どこにも送信されません。</p>
+        ${Photos.supported ? "" : `<div class="notice ng">この画面では写真を保存できません。ホーム画面のアプリから開いてください。</div>`}
+        ${rows ? `<ul class="tlist">${rows}</ul>` : ""}
+        <form data-form="newSet" class="form">
+          <label>新しい回の名前<input name="label" required maxlength="40" placeholder="例：2019年6月" autocomplete="off"></label>
+          <button class="btn primary" type="submit">回を作る</button>
+        </form>
+      </section>`;
+  }
+
+  function viewSet(setId) {
+    const set = setOf(setId);
+    if (!set) { setTimeout(() => go("desk")); return ""; }
+    const st = setStats(set);
+    const rows = set.qids.map((id) => {
+      const q = state.past.questions[id];
+      const s = state.items[id];
+      const meta = [q.answer >= 1 ? `正解 ${MARK[q.answer - 1]}` : `<span class="warn">正解未入力</span>`];
+      if (q.topic && TOPIC[q.topic]) meta.push(esc(TOPIC[q.topic].title));
+      if (q.note) meta.push("メモあり");
+      return `<li><a class="qrow" href="#/pq/${q.id}">
+        ${q.images[0] ? `<img class="thumb" data-thumb="${esc(q.images[0])}" alt="">` : `<span class="thumb nothumb">写真なし</span>`}
+        <span class="qinfo"><span class="qno">${esc(q.no)}</span><span class="qmeta">${meta.join("・")}</span></span>
+        <span class="qres">${s ? rateMark(s.lastR) : ""}</span><span aria-hidden="true">›</span></a></li>`;
+    }).join("");
+    const id = esc(set.id);
+    return `
+      <div class="backrow"><a href="#/desk">‹ 机での勉強</a></div>
+      <h1 class="ttitle">${esc(set.label)}</h1>
+      <div class="sub">${st.total}問・解ける状態 ${st.ready}問${st.missing ? `・正解未入力 ${st.missing}問` : ""}${st.rate !== null ? `・○${pct(st.rate)}` : ""}</div>
+      <label class="btn primary big filebtn">写真を追加する（まとめて選べます）<input type="file" accept="image/*" multiple data-change="addPhotos" data-setid="${id}"></label>
+      <p class="muted small">コツ：1枚に1問、問題文と選択肢がすべて入るように撮ります。選んだ順番が問題の順番になります。表やグラフが別のページにあるときは、あとで問題ごとに写真を足せます。</p>
+      ${st.total ? `<a class="btn" href="#/answers/${id}">${st.missing ? `正解をまとめて入力（未入力 ${st.missing}問）` : "正解と論点をまとめて直す"}</a>` : ""}
+      ${st.ready ? `<button class="btn" data-act="setRun" data-setid="${id}" data-mode="all">この回を順番に解く（${st.ready}問）</button>` : ""}
+      ${st.wrong ? `<button class="btn" data-act="setRun" data-setid="${id}" data-mode="wrong">間違えた問題だけ解く（${st.wrong}問）</button>` : ""}
+      ${rows ? `<h3 class="group">問題</h3><ul class="card qlist">${rows}</ul>` : ""}
+      <details class="card">
+        <summary>この回の名前を変える・削除する</summary>
+        <div class="form">
+          <label>回の名前<input value="${esc(set.label)}" maxlength="40" data-change="setLabel" data-setid="${id}"></label>
+          <button class="btn danger" data-act="deleteSet" data-setid="${id}">この回と写真をすべて削除</button>
+        </div>
+      </details>`;
+  }
+
+  function viewAnswers(setId) {
+    const set = setOf(setId);
+    if (!set) { setTimeout(() => go("desk")); return ""; }
+    const rows = set.qids.map((qid) => {
+      const q = state.past.questions[qid];
+      return `
+        <li class="arow">
+          <div class="arow-head">
+            ${q.images[0] ? `<img class="thumb" data-thumb="${esc(q.images[0])}" data-act="zoom" data-zoom="${esc(q.images[0])}" alt="${esc(q.no)}の写真（押すと拡大）">` : `<span class="thumb nothumb">写真なし</span>`}
+            <a class="qno" href="#/pq/${q.id}">${esc(q.no)} ›</a>
+          </div>
+          ${answerSeg(q)}
+          <select data-change="pastTopic" data-q="${esc(q.id)}" aria-label="${esc(q.no)}の論点">${topicOptions(q.topic)}</select>
+        </li>`;
+    }).join("");
+    return `
+      <div class="backrow"><a href="#/set/${esc(set.id)}">‹ ${esc(set.label)}</a></div>
+      <h1 class="ttitle">正解と論点の入力</h1>
+      <p class="muted small">公式問題集の解答ページを見ながら、正解の番号を押していきます。論点は分かるものだけで大丈夫です。論点をつけた問題はその論点を読んだ日から、つけていない問題は全論点を読み終えてから、毎日のメニューにも出ます。写真を押すと拡大します。</p>
+      <ul class="alist">${rows || `<li class="muted">まだ問題がありません。</li>`}</ul>
+      <a class="btn primary big" href="#/set/${esc(set.id)}">入力をおわる</a>`;
+  }
+
+  function viewPQ(qid) {
+    const q = state.past.questions[qid];
+    if (!q) { setTimeout(() => go("desk")); return ""; }
+    const set = setOf(q.setId);
+    const i = set ? set.qids.indexOf(qid) : -1;
+    const prev = i > 0 ? state.past.questions[set.qids[i - 1]] : null;
+    const next = set && i >= 0 && i < set.qids.length - 1 ? state.past.questions[set.qids[i + 1]] : null;
+    const s = state.items[qid];
+    const id = esc(q.id);
+    const imgs = q.images.map((k, j) => `
+      <figure class="pfig">
+        <img class="pimg" data-img="${esc(k)}" data-act="zoom" data-zoom="${esc(k)}" alt="${esc(q.no)}の写真${j + 1}（押すと拡大）">
+        <button class="linkbtn" data-act="removeImage" data-q="${id}" data-i="${j}">この写真を外す</button>
+      </figure>`).join("");
+    const canUsePrev = prev && prev.images.length && prev.images.some((k) => !q.images.includes(k));
+    return `
+      <div class="backrow"><a href="#/set/${esc(q.setId)}">‹ ${esc(set ? set.label : "過去問")}</a></div>
+      <div class="pqnav">
+        ${prev ? `<a class="btn" href="#/pq/${prev.id}">‹ 前の問題</a>` : `<span></span>`}
+        ${next ? `<a class="btn" href="#/pq/${next.id}">次の問題 ›</a>` : `<span></span>`}
+      </div>
+      <h1 class="ttitle">${esc(q.no)}</h1>
+      <div class="sub">${s ? `${s.n}回解いた・最後は ${rateMark(s.lastR)}・次の復習 ${jpDate(s.due)}` : "まだ解いていません"}</div>
+      <div class="pimgs">${imgs || `<p class="muted">写真がありません。</p>`}</div>
+      <label class="btn filebtn">この問題に写真を足す<input type="file" accept="image/*" data-change="addPhotoToQ" data-q="${id}"></label>
+      ${canUsePrev ? `<button class="btn" data-act="usePrevPhoto" data-q="${id}">前の問題（${esc(prev.no)}）の写真も付ける</button>` : ""}
+      <section class="card form">
+        <label>番号<input value="${esc(q.no)}" maxlength="20" data-change="pastNo" data-q="${id}"></label>
+        <div class="fieldlabel">正解</div>
+        ${answerSeg(q)}
+        <label>選択肢の数<select data-change="pastChoices" data-q="${id}"><option value="5" ${q.choices !== 4 ? "selected" : ""}>5つ（①〜⑤）</option><option value="4" ${q.choices === 4 ? "selected" : ""}>4つ（①〜④）</option></select></label>
+        <label>論点<select data-change="pastTopic" data-q="${id}">${topicOptions(q.topic)}</select></label>
+        <label>自分用メモ<textarea rows="3" data-change="pastNote" data-q="${id}" placeholder="解説を読んで気づいたこと">${esc(q.note || "")}</textarea></label>
+      </section>
+      ${pastReady(q) ? `<button class="btn primary big" data-act="setRun" data-setid="${esc(q.setId)}" data-mode="one" data-q="${id}">この問題を解く</button>` : `<p class="muted small">正解と写真がそろうと、出題されるようになります。</p>`}
+      <button class="btn danger" data-act="deletePQ" data-q="${id}">この問題を削除</button>`;
+  }
+
+  // 取り込み・削除
+  function nextNumber(set) {
+    let max = 0;
+    for (const id of set.qids) {
+      const m = /(\d+)/.exec((state.past.questions[id] || {}).no || "");
+      if (m) max = Math.max(max, Number(m[1]));
+    }
+    return max + 1;
+  }
+  const isQuota = (e) => !!e && (e.name === "QuotaExceededError" || /quota/i.test(String(e.message || "")));
+  async function addPhotosToSet(setId, files) {
+    const set = setOf(setId);
+    if (!set) return 0;
+    if (!Photos.supported) { toast("この画面では写真を保存できません"); return 0; }
+    let num = nextNumber(set);
+    let added = 0, failed = 0, quota = false;
+    for (let i = 0; i < files.length; i++) {
+      toast(`写真を取り込み中… ${i + 1}/${files.length}`);
+      try {
+        const key = await Photos.importFile(files[i]);
+        const id = newId("p");
+        state.past.questions[id] = { id, setId, no: `問${num}`, answer: null, choices: 5, topic: null, note: "", images: [key], created: Date.now() };
+        set.qids.push(id);
+        num++;
+        added++;
+        save();
+      } catch (e) {
+        failed++;
+        if (isQuota(e)) { quota = true; break; }
+      }
+    }
+    if (quota) toast("端末の空き容量が足りません。不要な写真を消すか、空きを作ってください");
+    else if (failed) toast(`${added}枚取り込みました（${failed}枚は読み込めませんでした）`);
+    else toast(`${added}枚取り込みました。続けて正解を入力します`);
+    if (added) go("answers/" + setId); else render();
+    return added;
+  }
+  async function addPhotoToQuestion(qid, file) {
+    const q = state.past.questions[qid];
+    if (!q) return;
+    toast("写真を取り込み中…");
+    try {
+      const key = await Photos.importFile(file);
+      q.images.push(key);
+      save();
+      toast("写真を足しました");
+      render();
+    } catch (e) {
+      toast(isQuota(e) ? "端末の空き容量が足りません" : "写真を読み込めませんでした");
+    }
+  }
+  const usedImageKeys = () => new Set(Object.values(state.past.questions).flatMap((q) => q.images || []));
+  async function dropUnusedImages(keys) {
+    const used = usedImageKeys();
+    for (const k of keys) if (!used.has(k)) await Photos.remove(k).catch(() => {});
+  }
+  function purgeFromSessions(ids) {
+    const gone = new Set(ids);
+    for (const ses of [state.session, state.focus]) {
+      if (!ses || !Array.isArray(ses.queue)) continue;
+      let before = 0;
+      ses.queue = ses.queue.filter((st, i) => {
+        const drop = st.t === "item" && gone.has(st.id);
+        if (drop && i < ses.idx) before++;
+        return !drop;
+      });
+      ses.idx = Math.max(0, ses.idx - before);
+      if (ses.cur && gone.has(ses.cur.id)) { ses.cur = null; ses.pending = null; }
+    }
+  }
+  // 問題を消し、使っていた写真のキーを返す（写真は、ほかの問題で使っていなければあとで消す）
+  function removeQuestions(ids) {
+    const keys = [];
+    for (const id of ids) {
+      const q = state.past.questions[id];
+      if (!q) continue;
+      keys.push(...(q.images || []));
+      const set = setOf(q.setId);
+      if (set) set.qids = set.qids.filter((x) => x !== id);
+      delete state.past.questions[id];
+      delete state.items[id];
+    }
+    purgeFromSessions(ids);
+    return keys;
   }
 
   // ---------- 電卓・数表 ----------
@@ -819,6 +1193,15 @@
       const t = TOPIC[ui.sheet.param];
       title = esc(t.title);
       body = summaryHTML(t);
+    } else if (ui.sheet.kind === "image") {
+      title = "写真";
+      body = `
+        <div class="zoombar">
+          <button class="btn" data-act="zoomStep" data-d="-1" ${ui.zoom <= ZOOMS[0] ? "disabled" : ""}>小さく</button>
+          <span class="muted small">${ui.zoom}%</span>
+          <button class="btn" data-act="zoomStep" data-d="1" ${ui.zoom >= ZOOMS[ZOOMS.length - 1] ? "disabled" : ""}>大きく</button>
+        </div>
+        <div class="zoomwrap"><img class="zoomimg" data-img="${esc(ui.sheet.param)}" style="width:${ui.zoom}%" alt="拡大した写真"></div>`;
     } else {
       title = "電卓・数表";
       body = toolsHTML();
@@ -828,6 +1211,7 @@
     const panel = el.querySelector(".sheet-panel");
     if (!el.hidden && panel && panel.dataset.key === key) {
       panel.querySelector(".sheet-body").innerHTML = body;
+      hydrateImages(el);
       return;
     }
     el.innerHTML = `
@@ -838,11 +1222,46 @@
       </div>`;
     el.hidden = false;
     document.body.classList.add("sheet-open");
+    hydrateImages(el);
+  }
+
+  // 写真は端末内のデータベースから読み込んで、描画のあとで差し込む
+  const ZOOMS = [100, 150, 200, 300];
+  function hydrateImages(root) {
+    root.querySelectorAll("img[data-img]:not([src]), img[data-thumb]:not([src])").forEach((img) => {
+      const thumb = img.dataset.thumb;
+      const key = thumb ? "thumb_" + thumb : img.dataset.img;
+      Photos.url(key)
+        .then((u) => u || (thumb ? Photos.url(thumb) : null))
+        .then((u) => { if (u) img.src = u; else showMissing(img); })
+        .catch(() => showMissing(img));
+    });
+  }
+  function showMissing(img) {
+    if (!img.isConnected) return;
+    const small = img.classList.contains("thumb");
+    const d = document.createElement("div");
+    d.className = small ? "thumb nothumb" : "pmissing";
+    d.textContent = small ? "写真なし" : "この端末に写真がありません（写真つきのバックアップから戻せます）";
+    img.replaceWith(d);
   }
 
   // ---------- 設定 ----------
+  async function fillStorageInfo() {
+    const el = document.getElementById("storageInfo");
+    if (!el) return;
+    const n = usedImageKeys().size;
+    const est = await Photos.estimate();
+    const mb = est && est.usage ? `・このアプリが端末で使っている容量 約${(est.usage / 1048576).toFixed(1)}MB` : "";
+    if (el.isConnected) el.textContent = `取り込んだ写真 ${n}枚${mb}`;
+  }
   function viewSettings() {
     const st = state.settings;
+    const photoN = usedImageKeys().size;
+    const prepared = ui.prepared;
+    const photoBackup = !photoN ? "" : prepared
+      ? `<button class="btn primary" data-act="savePrepared">写真つきバックアップを保存する（約${(prepared.size / 1048576).toFixed(1)}MB）</button>`
+      : `<button class="btn" data-act="exportPhotos">写真つきのバックアップを作る（${photoN}枚）</button>`;
     return `
       <header class="top simple"><div><h1>設定</h1></div></header>
       <section class="card form">
@@ -853,8 +1272,10 @@
       <section class="card">
         <h2>バックアップ</h2>
         <p class="muted small">学習記録はこの端末の中だけに保存されています（どこにも送信されません）。機種変更やデータ削除に備えて、ときどき書き出してください。${state.lastBackup ? `最終：${jpDate(state.lastBackup)}` : "まだ書き出していません。"}</p>
-        <button class="btn" data-act="export">ファイルに書き出す</button>
-        <button class="btn" data-act="copyExport">テキストとしてコピー</button>
+        <button class="btn" data-act="export">ファイルに書き出す${photoN ? "（写真なし）" : ""}</button>
+        <button class="btn" data-act="copyExport">テキストとしてコピー${photoN ? "（写真なし）" : ""}</button>
+        ${photoBackup}
+        ${photoN ? `<p class="muted small">過去問の写真は個人で使うためのものです。写真つきのバックアップは自分の端末やクラウドにだけ保存し、人に渡さないでください。</p>` : ""}
         <label class="btn filebtn">ファイルから復元<input type="file" accept="application/json,.json" data-change="importFile"></label>
         <details><summary>テキストから復元</summary><textarea id="importText" rows="4" placeholder="コピーした記録を貼り付け"></textarea><button class="btn" data-act="importText">この内容で復元</button></details>
       </section>
@@ -863,7 +1284,8 @@
         <p class="small">iPhone：Safari の共有ボタン →「ホーム画面に追加」。<br>Android：Chrome のメニュー →「ホーム画面に追加」。<br>ホーム画面から開くと全画面になり、電波がなくても使えます。</p>
       </section>
       <section class="card">
-        <button class="btn danger" data-act="reset">すべての学習記録を消す</button>
+        <p class="muted small" id="storageInfo">&nbsp;</p>
+        <button class="btn danger" data-act="reset">すべての学習記録と写真を消す</button>
       </section>
       <p class="muted small center">統計2級 毎日30分 v${APP_VERSION}</p>`;
   }
@@ -900,13 +1322,19 @@
       case "topics": html = viewTopics(); break;
       case "topic": html = viewTopic(param); break;
       case "desk": html = viewDesk(); break;
+      case "set": html = viewSet(param); break;
+      case "answers": html = viewAnswers(param); break;
+      case "pq": html = viewPQ(param); break;
       case "tools": html = viewTools(); break;
       case "settings": html = viewSettings(); break;
       default: html = viewHome();
     }
-    document.getElementById("app").innerHTML = html;
+    const app = document.getElementById("app");
+    app.innerHTML = html;
+    hydrateImages(app);
+    if (view === "settings") fillStorageInfo();
     document.body.dataset.view = view;
-    const tab = view === "topic" ? "topics" : view;
+    const tab = view === "topic" ? "topics" : ["set", "answers", "pq"].includes(view) ? "desk" : view;
     document.querySelectorAll(".tabbar a").forEach((a) => {
       const on = a.dataset.tab === tab;
       a.classList.toggle("on", on);
@@ -919,6 +1347,12 @@
   // ---------- 操作 ----------
   function afterStep(ses) {
     if (ses === state.session && ses.idx >= ses.queue.length) dayRec().done = true;
+    // 過去問の回を最後まで解いたら、点数を公式問題集の記録に残す
+    if (ses === state.focus && ses.kind === "set" && ses.mode === "all" && !ses.recorded && ses.idx >= ses.queue.length && ses.score && ses.score.n) {
+      const set = setOf(ses.setId);
+      state.papers.push({ date: today(), label: `${set ? set.label : "過去問"}（スマホ）`, score: ses.score.ok, total: ses.score.n, topics: [] });
+      ses.recorded = true;
+    }
     save();
     if (ui.quick) {
       ui.quick = false;
@@ -943,7 +1377,7 @@
     exit() {
       ui.quick = false;
       const [view] = route();
-      if (view === "focus" && state.focus) go("topic/" + state.focus.topic); else go("home");
+      go(view === "focus" ? focusBack() : "home");
     },
     choose(el) {
       const ses = activeSession();
@@ -961,7 +1395,10 @@
       if (!ses || !ses.pending) return;
       const r = el.dataset.r;
       const step = ses.queue[ses.idx];
-      if (!step.retry) recordItem(step.id, r);
+      if (!step.retry) {
+        recordItem(step.id, r);
+        if (ses.score) { ses.score.n++; if (r !== "x") ses.score.ok++; }
+      }
       const rec = dayRec();
       rec.n++;
       if (r === "o") rec.ok++;
@@ -1027,60 +1464,162 @@
       go("home");
     },
     async export() {
-      const data = exportData();
-      const name = `stat2-backup-${today()}.json`;
-      try {
-        const file = new File([data], name, { type: "application/json" });
-        if (navigator.canShare && navigator.canShare({ files: [file] })) {
-          await navigator.share({ files: [file], title: name });
-        } else {
-          const url = URL.createObjectURL(file);
-          const a = document.createElement("a");
-          a.href = url; a.download = name;
-          document.body.appendChild(a); a.click(); a.remove();
-          setTimeout(() => URL.revokeObjectURL(url), 5000);
-        }
-        state.lastBackup = today(); save(); render();
-        toast("書き出しました");
-      } catch (e) {
-        if (e && e.name === "AbortError") return;
-        toast("書き出せませんでした。テキストとしてコピーを試してください");
-      }
+      await saveFile(new File([exportJSON()], `stat2-backup-${today()}.json`, { type: "application/json" }));
     },
     async copyExport() {
       try {
-        await navigator.clipboard.writeText(exportData());
+        await navigator.clipboard.writeText(exportJSON());
         state.lastBackup = today(); save(); render();
         toast("コピーしました。メモアプリなどに貼って保存してください");
       } catch (e) { toast("コピーできませんでした"); }
+    },
+    // 写真つきは作るのに時間がかかるので、作る→保存の2段階（iPhoneの共有は押した直後でないと開けないため）
+    async exportPhotos() {
+      toast("写真つきのバックアップを作っています…");
+      try {
+        const data = await exportWithPhotos();
+        ui.prepared = new File([data], `stat2-backup-photos-${today()}.json`, { type: "application/json" });
+        toast("できました。「保存する」を押してください");
+      } catch (e) {
+        toast("作れませんでした（空き容量を確認してください）");
+      }
+      render();
+    },
+    async savePrepared() {
+      if (!ui.prepared) return;
+      const ok = await saveFile(ui.prepared);
+      if (ok) { ui.prepared = null; render(); }
     },
     importText() {
       const text = document.getElementById("importText").value.trim();
       if (text) importData(text);
     },
-    reset() {
-      if (!confirm("すべての学習記録を消します。元に戻せません。よろしいですか？")) return;
+    async reset() {
+      if (!confirm("すべての学習記録と、取り込んだ過去問の写真を消します。元に戻せません。よろしいですか？")) return;
       if (!confirm("本当に消しますか？（バックアップを書き出していなければ、先に書き出してください）")) return;
       state = defaults();
       save();
+      ui.prepared = null;
+      try { for (const k of await Photos.allKeys()) await Photos.remove(String(k).replace(/^thumb_/, "")); } catch (e) { /* 写真がなければ何もしない */ }
       go("setup");
+    },
+    // ----- 過去問（写真） -----
+    setRun(el) {
+      const n = startSetRun(el.dataset.setid, el.dataset.mode, el.dataset.q);
+      if (!n) { toast(el.dataset.mode === "wrong" ? "間違えた問題はありません" : "解ける問題がありません（正解と写真を確かめてください）"); return; }
+      ui.quick = false;
+      go("focus");
+    },
+    setAnswer(el) {
+      const q = state.past.questions[el.dataset.q];
+      if (!q) return;
+      q.answer = Number(el.dataset.k);
+      refreshUnstarted();
+      save();
+      render();
+    },
+    zoom(el) { openSheet("image", el.dataset.zoom || el.dataset.img); },
+    zoomStep(el) {
+      const i = Math.max(0, ZOOMS.indexOf(ui.zoom));
+      ui.zoom = ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, i + Number(el.dataset.d)))];
+      renderSheet();
+    },
+    usePrevPhoto(el) {
+      const q = state.past.questions[el.dataset.q];
+      const set = q && setOf(q.setId);
+      if (!set) return;
+      const prev = state.past.questions[set.qids[set.qids.indexOf(q.id) - 1]];
+      if (!prev) return;
+      // 共通の問題文や表は前に置く
+      q.images = prev.images.filter((k) => !q.images.includes(k)).concat(q.images);
+      save();
+      toast(`${prev.no} の写真を付けました`);
+      render();
+    },
+    async removeImage(el) {
+      const q = state.past.questions[el.dataset.q];
+      if (!q) return;
+      const key = q.images[Number(el.dataset.i)];
+      if (!key || !confirm("この写真をこの問題から外しますか？")) return;
+      q.images = q.images.filter((k) => k !== key);
+      refreshUnstarted();
+      save();
+      render();
+      await dropUnusedImages([key]);
+    },
+    async deletePQ(el) {
+      const q = state.past.questions[el.dataset.q];
+      if (!q || !confirm(`${q.no} を削除します。よろしいですか？`)) return;
+      const setId = q.setId;
+      const keys = removeQuestions([q.id]);
+      refreshUnstarted();
+      save();
+      go("set/" + setId);
+      await dropUnusedImages(keys);
+    },
+    async deleteSet(el) {
+      const set = setOf(el.dataset.setid);
+      if (!set || !confirm(`「${set.label}」の${set.qids.length}問と写真をすべて削除します。元に戻せません。よろしいですか？`)) return;
+      const keys = removeQuestions(set.qids.slice());
+      state.past.sets = state.past.sets.filter((s) => s.id !== set.id);
+      refreshUnstarted();
+      save();
+      go("desk");
+      await dropUnusedImages(keys);
     },
   };
 
-  function exportData() {
-    const s = Object.assign({}, state, { session: null, focus: null });
-    return JSON.stringify({ app: "stat2", version: APP_VERSION, exportedAt: new Date().toISOString(), state: s });
+  // ファイルを保存する（iPhone は共有シートから「ファイルに保存」など）
+  async function saveFile(file) {
+    try {
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: file.name });
+      } else {
+        const url = URL.createObjectURL(file);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = file.name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+      }
+      state.lastBackup = today();
+      save();
+      render();
+      toast("書き出しました");
+      return true;
+    } catch (e) {
+      if (e && e.name === "AbortError") return false;
+      toast("書き出せませんでした。もう一度押すか、テキストとしてコピーを試してください");
+      return false;
+    }
   }
-  function importData(text) {
+  function exportObject() {
+    const s = Object.assign({}, state, { session: null, focus: null });
+    return { app: "stat2", version: APP_VERSION, exportedAt: new Date().toISOString(), state: s };
+  }
+  const exportJSON = () => JSON.stringify(exportObject());
+  async function exportWithPhotos() {
+    const obj = exportObject();
+    obj.photos = await Photos.exportKeys([...usedImageKeys()]);
+    return JSON.stringify(obj);
+  }
+  async function importData(text) {
     let obj;
     try { obj = JSON.parse(text); } catch (e) { toast("読み込めませんでした（形式が違います）"); return; }
     if (!obj || obj.app !== "stat2" || !obj.state || typeof obj.state.items !== "object") { toast("このアプリの記録ではないようです"); return; }
-    if (!confirm("いまの記録を、読み込んだ記録で置き換えます。よろしいですか？")) return;
+    const photoN = obj.photos ? Object.keys(obj.photos).filter((k) => !k.startsWith("thumb_")).length : 0;
+    if (!confirm(`いまの記録を、読み込んだ記録で置き換えます${photoN ? `（写真${photoN}枚も戻します）` : ""}。よろしいですか？`)) return;
+    if (photoN) {
+      toast("写真を戻しています…");
+      try { await Photos.importAll(obj.photos); } catch (e) { toast("写真の一部を戻せませんでした"); }
+    }
     state = normalize(obj.state);
     state.setupDone = true;
     state.session = null;
     save();
-    toast("復元しました");
+    toast(photoN ? `復元しました（写真${photoN}枚）` : "復元しました");
     go("home");
   }
 
@@ -1106,8 +1645,54 @@
       render();
     } else if (el.dataset.change === "importFile" && el.files && el.files[0]) {
       el.files[0].text().then(importData);
+    } else if (el.dataset.change) {
+      pastChange(el);
     }
   });
+  // 過去問の取り込み・編集の入力
+  function pastChange(el) {
+    const ch = el.dataset.change;
+    if (ch === "addPhotos") {
+      const files = el.files ? [...el.files] : [];
+      el.value = "";
+      if (files.length) addPhotosToSet(el.dataset.setid, files);
+      return;
+    }
+    if (ch === "addPhotoToQ") {
+      const file = el.files && el.files[0];
+      el.value = "";
+      if (file) addPhotoToQuestion(el.dataset.q, file);
+      return;
+    }
+    if (ch === "setLabel") {
+      const set = setOf(el.dataset.setid);
+      const v = el.value.trim().slice(0, 40);
+      if (set && v) { set.label = v; save(); render(); }
+      return;
+    }
+    const q = state.past.questions[el.dataset.q];
+    if (!q) return;
+    if (ch === "pastNote") {
+      // 入力中の欄を作り直さないよう、描き直さずに保存だけする
+      q.note = el.value.slice(0, 1000);
+      save();
+      toast("メモを保存しました");
+    } else if (ch === "pastTopic") {
+      q.topic = TOPIC[el.value] ? el.value : null;
+      refreshUnstarted();
+      save();
+    } else if (ch === "pastNo") {
+      const v = el.value.trim().slice(0, 20);
+      if (v) q.no = v;
+      save();
+      render();
+    } else if (ch === "pastChoices") {
+      q.choices = el.value === "4" ? 4 : 5;
+      if (q.answer > q.choices) q.answer = null;
+      save();
+      render();
+    }
+  }
   document.addEventListener("input", (e) => {
     if (e.target.id === "setupExam" && validDay(e.target.value)) {
       const r = document.getElementById("setupRead");
@@ -1116,6 +1701,16 @@
   });
   document.addEventListener("submit", (e) => {
     const form = e.target;
+    if (form.dataset.form === "newSet") {
+      e.preventDefault();
+      const label = String(new FormData(form).get("label") || "").trim().slice(0, 40);
+      if (!label) return;
+      const id = newId("s");
+      state.past.sets.push({ id, label, qids: [], created: Date.now() });
+      save();
+      go("set/" + id);
+      return;
+    }
     if (form.dataset.form !== "paper") return;
     e.preventDefault();
     const fd = new FormData(form);
@@ -1148,5 +1743,5 @@
   }
 
   // テスト用（ブラウザのコンソールから確認する）
-  window.__stat2 = { get state() { return state; }, buildQueue, today, calcEval };
+  window.__stat2 = { get state() { return state; }, buildQueue, today, calcEval, addPhotosToSet, exportWithPhotos, importData };
 })();

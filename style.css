@@ -332,7 +332,7 @@ select {
   padding-right: 40px;
 }
 button { -webkit-appearance: none; appearance: none; }
-textarea { min-height: 90px; resize: vertical; }
+textarea { min-height: 90px; resize: vertical; font-weight: 400; }
 .row2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
 .form .row2 > label { margin-top: 12px; min-width: 0; }
 .chks { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
@@ -387,6 +387,62 @@ textarea { min-height: 90px; resize: vertical; }
 @keyframes up { from { transform: translateY(24px); } to { transform: none; } }
 .sheet-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
 .sheet-body { overflow: auto; padding: 12px 16px 16px; -webkit-overflow-scrolling: touch; }
+
+/* ---------- 過去問（写真） ---------- */
+.pimgs { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; }
+.pimg {
+  display: block; width: 100%; height: auto; min-height: 60px;
+  border-radius: 10px; border: 1px solid var(--line); background: #fff; cursor: zoom-in;
+}
+.pfig { margin: 0; }
+.pfig .linkbtn { padding-top: 4px; }
+.pmissing { padding: 18px 14px; border: 1px dashed var(--line); border-radius: 10px; color: var(--muted); font-size: 14px; text-align: center; }
+.pchoices { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+.pchoice {
+  min-width: 0; min-height: 60px;
+  border: 1.5px solid var(--line); border-radius: 12px;
+  background: var(--card); color: var(--text);
+  font: inherit; font-size: 26px; line-height: 1; cursor: pointer; touch-action: manipulation;
+}
+.pchoice:not(:disabled):active { border-color: var(--primary); background: var(--primary-soft); }
+.pchoice:disabled { cursor: default; color: var(--text); }
+.pchoice.correct { border-color: var(--ok); background: var(--ok-soft); color: var(--ok); }
+.pchoice.wrong { border-color: var(--ng); background: var(--ng-soft); color: var(--ng); }
+.pchoice.dim { opacity: 0.5; }
+.notelabel { display: block; font-size: 13px; font-weight: 600; margin-top: 10px; }
+
+.thumb {
+  width: 56px; height: 56px; flex: none; object-fit: cover; object-position: left top;
+  border-radius: 8px; border: 1px solid var(--line); background: #fff;
+}
+.nothumb { display: grid; place-items: center; font-size: 10px; color: var(--muted); background: var(--chip); text-align: center; }
+.qlist { list-style: none; padding: 0 4px; margin-top: 0; }
+.qlist li + li { border-top: 1px solid var(--line); }
+.qrow { display: flex; align-items: center; gap: 12px; min-height: 72px; padding: 8px 10px; color: var(--text); text-decoration: none; }
+.qinfo { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.qno { font-weight: 700; }
+.qmeta { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.qres { flex: none; font-size: 18px; }
+.warn { color: var(--so); font-weight: 600; }
+
+.alist { list-style: none; padding: 0; margin: 12px 0 0; display: flex; flex-direction: column; gap: 10px; }
+.arow { display: flex; flex-direction: column; gap: 10px; padding: 12px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
+.arow-head { display: flex; align-items: center; gap: 12px; }
+.arow-head .qno { color: var(--text); text-decoration: none; font-size: 17px; }
+.arow select { margin-top: 0; }
+.seg.aseg { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); width: 100%; }
+.seg.aseg button { min-width: 0; min-height: 48px; font-size: 20px; font-weight: 500; }
+.fieldlabel { font-size: 14px; font-weight: 600; margin: 12px 0 6px; }
+.pqnav { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+.pqnav .btn { margin-top: 0; min-height: 44px; font-size: 14px; }
+
+.zoombar { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.zoombar .btn { flex: 1; width: auto; min-height: 44px; margin-top: 0; }
+.zoomwrap {
+  margin-top: 10px; overflow: auto; max-height: 68vh;
+  border: 1px solid var(--line); border-radius: 10px; background: #fff; -webkit-overflow-scrolling: touch;
+}
+.zoomimg { display: block; max-width: none; height: auto; }
 
 /* ---------- 下のタブ ---------- */
 .tabbar {
