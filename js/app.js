@@ -5,11 +5,24 @@
   "use strict";
 
   const KEY = "stat2-study-v1";
-  const APP_VERSION = "1.1.0";
+  const APP_VERSION = "1.1.1";
   const DAY_START_HOUR = 4; // 深夜4時までは前日扱い（夜遅くの勉強を前日に数える）
   const INTERVAL = [1, 3, 7, 14, 30]; // ○が続いたときの次の復習までの日数
   const MARK = ["①", "②", "③", "④", "⑤"];
   const SEC_LABEL = { review: "復習", new: "新しい論点", mix: "演習", retry: "もう一度", focus: "論点練習", past: "過去問" };
+
+  // 写真の保存（photos.js）。電波が弱いときの更新直後などに読み込めなかった場合も、
+  // 写真以外の機能は動くようにしておく
+  const PH = typeof Photos !== "undefined" ? Photos : {
+    supported: false,
+    url: async () => null,
+    importFile: async () => { throw new Error("写真の機能を読み込めませんでした"); },
+    remove: async () => {},
+    allKeys: async () => [],
+    exportKeys: async () => ({}),
+    importAll: async () => 0,
+    estimate: async () => null,
+  };
 
   // ---------- データの索引 ----------
   const TOPIC = Object.fromEntries(TOPICS.map((t, i) => [t.id, Object.assign({ order: i }, t)]));
@@ -856,7 +869,7 @@
       <section class="card" id="past">
         <h2>過去問を写真で取り込む</h2>
         <p class="muted small">公式問題集の問題を1問ずつ写真に撮って取り込むと、電車でスマホで解けます。間違えた問題は自動で復習に回ります。写真はこの端末の中だけに保存され、どこにも送信されません。</p>
-        ${Photos.supported ? "" : `<div class="notice ng">この画面では写真を保存できません。ホーム画面のアプリから開いてください。</div>`}
+        ${PH.supported ? "" : `<div class="notice ng">この画面では写真を保存できません。ホーム画面のアプリから開いてください。</div>`}
         ${rows ? `<ul class="tlist">${rows}</ul>` : ""}
         <form data-form="newSet" class="form">
           <label>新しい回の名前<input name="label" required maxlength="40" placeholder="例：2019年6月" autocomplete="off"></label>
@@ -974,13 +987,13 @@
   async function addPhotosToSet(setId, files) {
     const set = setOf(setId);
     if (!set) return 0;
-    if (!Photos.supported) { toast("この画面では写真を保存できません"); return 0; }
+    if (!PH.supported) { toast("この画面では写真を保存できません"); return 0; }
     let num = nextNumber(set);
     let added = 0, failed = 0, quota = false;
     for (let i = 0; i < files.length; i++) {
       toast(`写真を取り込み中… ${i + 1}/${files.length}`);
       try {
-        const key = await Photos.importFile(files[i]);
+        const key = await PH.importFile(files[i]);
         const id = newId("p");
         state.past.questions[id] = { id, setId, no: `問${num}`, answer: null, choices: 5, topic: null, note: "", images: [key], created: Date.now() };
         set.qids.push(id);
@@ -1003,7 +1016,7 @@
     if (!q) return;
     toast("写真を取り込み中…");
     try {
-      const key = await Photos.importFile(file);
+      const key = await PH.importFile(file);
       q.images.push(key);
       save();
       toast("写真を足しました");
@@ -1015,7 +1028,7 @@
   const usedImageKeys = () => new Set(Object.values(state.past.questions).flatMap((q) => q.images || []));
   async function dropUnusedImages(keys) {
     const used = usedImageKeys();
-    for (const k of keys) if (!used.has(k)) await Photos.remove(k).catch(() => {});
+    for (const k of keys) if (!used.has(k)) await PH.remove(k).catch(() => {});
   }
   function purgeFromSessions(ids) {
     const gone = new Set(ids);
@@ -1231,8 +1244,8 @@
     root.querySelectorAll("img[data-img]:not([src]), img[data-thumb]:not([src])").forEach((img) => {
       const thumb = img.dataset.thumb;
       const key = thumb ? "thumb_" + thumb : img.dataset.img;
-      Photos.url(key)
-        .then((u) => u || (thumb ? Photos.url(thumb) : null))
+      PH.url(key)
+        .then((u) => u || (thumb ? PH.url(thumb) : null))
         .then((u) => { if (u) img.src = u; else showMissing(img); })
         .catch(() => showMissing(img));
     });
@@ -1251,7 +1264,7 @@
     const el = document.getElementById("storageInfo");
     if (!el) return;
     const n = usedImageKeys().size;
-    const est = await Photos.estimate();
+    const est = await PH.estimate();
     const mb = est && est.usage ? `・このアプリが端末で使っている容量 約${(est.usage / 1048576).toFixed(1)}MB` : "";
     if (el.isConnected) el.textContent = `取り込んだ写真 ${n}枚${mb}`;
   }
@@ -1500,7 +1513,7 @@
       state = defaults();
       save();
       ui.prepared = null;
-      try { for (const k of await Photos.allKeys()) await Photos.remove(String(k).replace(/^thumb_/, "")); } catch (e) { /* 写真がなければ何もしない */ }
+      try { for (const k of await PH.allKeys()) await PH.remove(String(k).replace(/^thumb_/, "")); } catch (e) { /* 写真がなければ何もしない */ }
       go("setup");
     },
     // ----- 過去問（写真） -----
@@ -1602,7 +1615,7 @@
   const exportJSON = () => JSON.stringify(exportObject());
   async function exportWithPhotos() {
     const obj = exportObject();
-    obj.photos = await Photos.exportKeys([...usedImageKeys()]);
+    obj.photos = await PH.exportKeys([...usedImageKeys()]);
     return JSON.stringify(obj);
   }
   async function importData(text) {
@@ -1613,7 +1626,7 @@
     if (!confirm(`いまの記録を、読み込んだ記録で置き換えます${photoN ? `（写真${photoN}枚も戻します）` : ""}。よろしいですか？`)) return;
     if (photoN) {
       toast("写真を戻しています…");
-      try { await Photos.importAll(obj.photos); } catch (e) { toast("写真の一部を戻せませんでした"); }
+      try { await PH.importAll(obj.photos); } catch (e) { toast("写真の一部を戻せませんでした"); }
     }
     state = normalize(obj.state);
     state.setupDone = true;
